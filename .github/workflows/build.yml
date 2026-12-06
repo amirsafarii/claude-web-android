@@ -1,0 +1,97 @@
+
+name: Build Claude Web Android
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'claude-web-android-0.3.2-source-edited.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract source
+        run: |
+          ZIP="claude-web-android-0.3.2-source-edited.zip"
+          test -f "$ZIP"
+          mkdir -p source
+          unzip -q "$ZIP" -d source
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            proot curl python3 git xz-utils \
+            build-essential ca-certificates \
+            unzip jq
+
+      - name: Locate project
+        id: project
+        run: |
+          SCRIPT="$(find source -type f \
+            -path '*/tools/build-runtime.sh' -print -quit)"
+          if [ -z "$SCRIPT" ]; then
+            echo "Runtime build script not found"
+            exit 1
+          fi
+          DIR="$(dirname "$(dirname "$SCRIPT")")"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "Project: $DIR"
+
+      - name: Build ARM64 runtime
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          chmod +x tools/build-runtime.sh
+          bash tools/build-runtime.sh
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;34.0.0"
+
+      - name: Build APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Locate APK
+        id: apk
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          APK="$(find app/build/outputs/apk \
+            -type f -name '*.apk' -print -quit)"
+          test -n "$APK"
+          echo "path=$PWD/$APK" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK"
+
+      - name: Publish APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Claude Web Android Build ${{ github.run_number }}
+          files: ${{ steps.apk.outputs.path }}
+          fail_on_unmatched_files: true
+          
