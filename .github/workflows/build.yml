@@ -27,29 +27,47 @@ jobs:
           mkdir -p source
           unzip -q "$ZIP" -d source
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            proot curl python3 git xz-utils \
-            build-essential ca-certificates \
-            unzip jq
-
       - name: Locate project
         id: project
         run: |
           SCRIPT="$(find source -type f \
             -path '*/tools/build-runtime.sh' -print -quit)"
-          if [ -z "$SCRIPT" ]; then
-            echo "Runtime build script not found"
-            exit 1
-          fi
+          test -n "$SCRIPT"
           DIR="$(dirname "$(dirname "$SCRIPT")")"
           echo "dir=$DIR" >> "$GITHUB_OUTPUT"
           echo "Project: $DIR"
 
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            curl git xz-utils unzip jq \
+            build-essential ca-certificates \
+            libtalloc-dev file python3
+
+      - name: Build Termux PRoot
+        id: proot
+        run: |
+          git clone --depth 1 \
+            --branch v5.1.107.104 \
+            https://github.com/termux/proot.git \
+            "$RUNNER_TEMP/termux-proot"
+
+          make -C "$RUNNER_TEMP/termux-proot/src" \
+            -j"$(nproc)"
+
+          PROOT_BIN="$RUNNER_TEMP/termux-proot/src/proot"
+
+          test -x "$PROOT_BIN"
+          "$PROOT_BIN" --version
+
+          echo "path=$PROOT_BIN" >> "$GITHUB_OUTPUT"
+
       - name: Build ARM64 runtime
         working-directory: ${{ steps.project.outputs.dir }}
+        env:
+          PROOT: ${{ steps.proot.outputs.path }}
+          WORK: ${{ runner.temp }}/cw-runtime
         run: |
           chmod +x tools/build-runtime.sh
           bash tools/build-runtime.sh
@@ -66,10 +84,41 @@ jobs:
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses
+
           sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
-            "build-tools;34.0.0"
+            "build-tools;35.0.0"
+
+      - name: Install ARM64 Android build tools
+        run: |
+          TMP="$RUNNER_TEMP/arm64-tools"
+          mkdir -p "$TMP"
+
+          curl -fL \
+            "https://github.com/lzhiyong/android-sdk-tools/releases/download/35.0.2/android-sdk-tools-static-aarch64.zip" \
+            -o "$TMP/tools.zip"
+
+          unzip -q "$TMP/tools.zip" -d "$TMP/extracted"
+
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+
+          for tool in aapt2 aidl zipalign split-select dexdump aapt; do
+            SRC="$(find "$TMP/extracted" -type f \
+              -name "$tool" -print -quit)"
+
+            if [ -n "$SRC" ]; then
+              cp "$SRC" "$BT/$tool"
+              chmod +x "$BT/$tool"
+            fi
+          done
+
+          "$BT/aapt2" version
+
+          mkdir -p "$HOME/.gradle"
+
+          echo "android.aapt2FromMavenOverride=$BT/aapt2" \
+            >> "$HOME/.gradle/gradle.properties"
 
       - name: Build APK
         working-directory: ${{ steps.project.outputs.dir }}
@@ -83,7 +132,9 @@ jobs:
         run: |
           APK="$(find app/build/outputs/apk \
             -type f -name '*.apk' -print -quit)"
+
           test -n "$APK"
+
           echo "path=$PWD/$APK" >> "$GITHUB_OUTPUT"
           ls -lh "$APK"
 
