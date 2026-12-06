@@ -53,6 +53,29 @@ jobs:
             https://github.com/termux/proot.git \
             "$RUNNER_TEMP/termux-proot"
 
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          p = Path(os.environ["RUNNER_TEMP"]) / "termux-proot/src/arch.h"
+          s = p.read_text()
+
+          marker = "#elif defined(ARCH_ARM64)"
+          if marker not in s:
+              raise SystemExit("ARM64 section not found")
+
+          before, after = s.split(marker, 1)
+          target = "    #define HAS_LOADER_32BIT true"
+
+          if target not in after:
+              raise SystemExit("ARM64 loader flag not found")
+
+          after = after.replace(target, "", 1)
+          p.write_text(before + marker + after)
+
+          print("ARM64 32-bit loader disabled")
+          PY
+
           make -C "$RUNNER_TEMP/termux-proot/src" \
             -j"$(nproc)"
 
@@ -84,7 +107,6 @@ jobs:
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses
-
           sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
@@ -116,7 +138,6 @@ jobs:
           "$BT/aapt2" version
 
           mkdir -p "$HOME/.gradle"
-
           echo "android.aapt2FromMavenOverride=$BT/aapt2" \
             >> "$HOME/.gradle/gradle.properties"
 
@@ -134,7 +155,6 @@ jobs:
             -type f -name '*.apk' -print -quit)"
 
           test -n "$APK"
-
           echo "path=$PWD/$APK" >> "$GITHUB_OUTPUT"
           ls -lh "$APK"
 
@@ -145,4 +165,3 @@ jobs:
           name: Claude Web Android Build ${{ github.run_number }}
           files: ${{ steps.apk.outputs.path }}
           fail_on_unmatched_files: true
-          
